@@ -2,7 +2,7 @@
    API_URL mai apna Render address daalo (end mai / nahi). */
 import { currentUser } from "./auth.js?v=37";
 
-const API_URL = "https://YOUR-APP.onrender.com";   // <- deploy ke baad apna Render address yahan daalo
+const API_URL = "https://gyaan-backend-zk65.onrender.com";   // <- deploy ke baad apna Render address yahan daalo
 export const backendReady = !API_URL.includes("YOUR-APP");
 
 async function call(path, body) {
