@@ -5,6 +5,7 @@ import express from "express";
 import cors from "cors";
 import crypto from "node:crypto";
 import admin from "firebase-admin";
+import { getFirestore } from "firebase-admin/firestore";
 
 const {
   FIREBASE_SERVICE_ACCOUNT,
@@ -13,12 +14,25 @@ const {
   RAZORPAY_KEY_SECRET,
   RAZORPAY_WEBHOOK_SECRET,
   PROMO_CODES = "",
+  FIRESTORE_DATABASE_ID,   // optional: force a database id
   PORT = 3000,
 } = process.env;
 
 if (!FIREBASE_SERVICE_ACCOUNT) { console.error("FIREBASE_SERVICE_ACCOUNT missing"); process.exit(1); }
-admin.initializeApp({ credential: admin.credential.cert(JSON.parse(FIREBASE_SERVICE_ACCOUNT)) });
-const db = admin.firestore();
+const fbApp = admin.initializeApp({ credential: admin.credential.cert(JSON.parse(FIREBASE_SERVICE_ACCOUNT)) });
+
+// Website tries both "(default)" and "default" databases; do the same here (gRPC 5 NOT_FOUND = wrong database id)
+async function pickDb() {
+  const ids = FIRESTORE_DATABASE_ID ? [FIRESTORE_DATABASE_ID] : ["(default)", "default"];
+  for (const id of ids) {
+    const d = getFirestore(fbApp, id);
+    try { await d.doc("meta/ping").get(); console.log("Firestore database in use:", id); return d; }
+    catch (e) { console.error("Firestore", id, "failed:", e.code, e.message); }
+  }
+  console.error("No Firestore database reachable. Create one in Firebase Console > Firestore Database.");
+  process.exit(1);
+}
+const db = await pickDb();
 
 const DAY = 86400000;
 const PLAN_DAYS = 30;
