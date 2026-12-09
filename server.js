@@ -22,7 +22,7 @@ if (!FIREBASE_SERVICE_ACCOUNT) { console.error("FIREBASE_SERVICE_ACCOUNT missing
 const fbApp = admin.initializeApp({ credential: admin.credential.cert(JSON.parse(FIREBASE_SERVICE_ACCOUNT)) });
 
 // Website tries both "(default)" and "default" databases; do the same here (gRPC 5 NOT_FOUND = wrong database id)
-const VERSION = "v2-dbpick";
+const VERSION = "v3-refund";
 let dbId = "?";
 async function pickDb() {
   const ids = FIRESTORE_DATABASE_ID ? [FIRESTORE_DATABASE_ID] : ["(default)", "default"];
@@ -38,6 +38,7 @@ const db = await pickDb();
 
 const DAY = 86400000;
 const PLAN_DAYS = 30;
+const REFUND_DAYS = 3;   // itne din ke andar self-cancel = poora refund
 const PLANS = { basic: { price: 19 }, plus: { price: 29 }, premium: { price: 49 } }; // sub.js jaisa
 
 // "GYAAN49=30=100,STUDY7=7" -> Map(code -> {days, max})
@@ -76,6 +77,13 @@ app.post("/api/pay/webhook", express.raw({ type: "*/*", limit: "1mb" }), async (
         if (PLANS[plan] && uid && order.amount === PLANS[plan].price * 100 && pay.amount === order.amount) {
           await applyPayment(uid, plan, pay.id);
         }
+      }
+    }
+    if (ev.event === "refund.created" || ev.event === "refund.processed") {
+      const id = ev.payload?.refund?.entity?.payment_id;
+      if (/^\w+$/.test(id || "")) {
+        const pay = await rz("/payments/" + id);
+        if (pay.amount_refunded >= pay.amount) await revokePayment(id);   // sirf poore refund par
       }
     }
     res.sendStatus(200);
@@ -132,11 +140,47 @@ async function applyPayment(uid, plan, paymentId) {
     const active = cur && Number(cur.until) > now;
     const base = active && !cur.gift ? Number(cur.until) : now;   // chalta paid plan aage badhta hai
     const rec = { plan, until: base + PLAN_DAYS * DAY, gift: false, grantedAt: now };
-    tx.set(pRef, { uid, plan, ts: now });
+    tx.set(pRef, { uid, plan, ts: now, prevPlan: active && !cur.gift ? cur.plan : null });
     tx.set(sRef, rec);
     return rec;
   });
 }
+
+// Refund hua: us payment ke 30 din wapas lo (ek payment par sirf ek baar)
+async function revokePayment(paymentId) {
+  return db.runTransaction(async tx => {
+    const pRef = db.doc(`payments/${paymentId}`), p = await tx.get(pRef);
+    if (!p.exists || p.data().revoked) return;
+    const { uid, prevPlan } = p.data();
+    const sRef = db.doc(`subs/${uid}`), s = await tx.get(sRef);
+    tx.update(pRef, { revoked: true, revokedAt: Date.now() });
+    if (!s.exists || s.data().gift) return;   // promo/gift plan ko mat chhedo
+    const until = Number(s.data().until) - PLAN_DAYS * DAY;
+    if (until > Date.now()) tx.update(sRef, { until, plan: prevPlan || s.data().plan });
+    else tx.delete(sRef);
+  });
+}
+
+app.post("/api/pay/cancel", authed, limit("cancel", 4, 60000), async (req, res) => {
+  const useRef = db.doc(`refundUses/${req.uid}`);
+  try {
+    const list = await db.collection("payments").where("uid", "==", req.uid).get();
+    const last = list.docs.filter(d => !d.data().revoked).sort((a, b) => b.data().ts - a.data().ts)[0];
+    if (!last || Date.now() - last.data().ts > REFUND_DAYS * DAY)
+      return res.status(400).json({ error: `Refund is only available within ${REFUND_DAYS} days of payment. Your plan stays on until it ends.` });
+    // lock: do baar click ya baar-baar buy+refund na ho
+    const locked = await db.runTransaction(async tx => {
+      if ((await tx.get(useRef)).exists) return false;
+      tx.set(useRef, { paymentId: last.id, ts: Date.now() });
+      return true;
+    });
+    if (!locked) return res.status(409).json({ error: "You have already used your one-time refund" });
+    try { await rz(`/payments/${last.id}/refund`, { method: "POST", body: "{}" }); }
+    catch (e) { await useRef.delete(); throw e; }
+    await revokePayment(last.id);
+    res.json({ ok: true });
+  } catch (e) { console.error("cancel", e.message); res.status(500).json({ error: "Could not refund, please contact support" }); }
+});
 
 /* ---------- promo: Premium (Rs 49) ke features, bina payment ---------- */
 app.post("/api/promo/redeem", authed, limit("promo", 6, 60000), async (req, res) => {
