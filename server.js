@@ -6,6 +6,7 @@ import cors from "cors";
 import crypto from "node:crypto";
 import admin from "firebase-admin";
 import { getFirestore } from "firebase-admin/firestore";
+import { mountRealtime } from "./realtime.js";
 
 const {
   FIREBASE_SERVICE_ACCOUNT,
@@ -22,7 +23,7 @@ if (!FIREBASE_SERVICE_ACCOUNT) { console.error("FIREBASE_SERVICE_ACCOUNT missing
 const fbApp = admin.initializeApp({ credential: admin.credential.cert(JSON.parse(FIREBASE_SERVICE_ACCOUNT)) });
 
 // Website tries both "(default)" and "default" databases; do the same here (gRPC 5 NOT_FOUND = wrong database id)
-const VERSION = "v3-refund";
+const VERSION = "v4-realtime";
 let dbId = "?";
 async function pickDb() {
   const ids = FIRESTORE_DATABASE_ID ? [FIRESTORE_DATABASE_ID] : ["(default)", "default"];
@@ -243,5 +244,7 @@ app.post("/api/pay/verify", authed, limit("verify", 10, 60000), async (req, res)
     res.json({ ok: true, plan, until: rec?.until });
   } catch (e) { console.error("verify", e.message); res.status(500).json({ error: "Could not verify, contact support with your payment id" }); }
 });
+
+mountRealtime(app, { db, limit, verify: t => admin.auth().verifyIdToken(t) });
 
 app.listen(PORT, () => console.log("Gyaan backend on " + PORT));
