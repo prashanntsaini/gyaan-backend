@@ -15,9 +15,9 @@
     "@aws-sdk/s3-request-presigner": "^3.700.0",
     "cors": "^2.8.5",
     "express": "^4.19.2",
-    "firebase-admin": "^12.7.0",
     "supertokens-node": "24.1.0",
     "compression": "^1.7.4",
-    "ws": "^8.18.0"
+    "ws": "^8.18.0",
+    "pg": "^8.13.0"
   }
 }

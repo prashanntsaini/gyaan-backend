@@ -1,4 +1,4 @@
-// Realtime hub (SSE). Server Firestore ko EK baar sunta hai, sab students ko memory se bhejta hai.
+// Realtime hub (SSE). Server database ko EK baar sunta hai, sab students ko memory se bhejta hai.
 // Order: pehle messages/chats, phir (connection khali hone par) tests, materials, feed.
 import express from "express";
 import crypto from "node:crypto";
@@ -32,7 +32,7 @@ export function mountRealtime(app, { db, verify, limit }) {
   const row = d => ({ id: d.id, ...plain(d.data()) });
   const event = d => {                // message/chat doc -> data + cursor
     const { updatedAt: u, ...data } = d.data();
-    return { id: d.id, data: plain(data), cur: u ? [u.seconds, u.nanoseconds] : null };
+    return { id: d.id, data: plain(data), cur: u ? [Math.floor(u / 1000), (u % 1000) * 1e6] : null };
   };
 
   const send = (c, msg) => c.res.write(`data: ${JSON.stringify(msg)}\n\n`);

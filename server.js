@@ -5,41 +5,25 @@ import express from "express";
 import cors from "cors";
 import compression from "compression";
 import crypto from "node:crypto";
-import admin from "firebase-admin";
-import { getFirestore } from "firebase-admin/firestore";
+import { openDb } from "./database.js";
 import { mountRealtime } from "./realtime.js";
 import { mountStorage } from "./storage.js";
 import { mountDb } from "./db.js";
-import { initAuth, mountAuth, mountAuthErrors, authCorsHeaders } from "./auth-supertokens.js";
+import { initAuth, mountAuth, mountAuthErrors, authCorsHeaders, verify } from "./auth-supertokens.js";
 
 const {
-  FIREBASE_SERVICE_ACCOUNT,
+  DATABASE_URL,
   SITE_ORIGINS = "",
   RAZORPAY_KEY_ID,
   RAZORPAY_KEY_SECRET,
   RAZORPAY_WEBHOOK_SECRET,
   PROMO_CODES = "",
-  FIRESTORE_DATABASE_ID,   // optional: force a database id
   PORT = 3000,
 } = process.env;
 
-if (!FIREBASE_SERVICE_ACCOUNT) { console.error("FIREBASE_SERVICE_ACCOUNT missing"); process.exit(1); }
-const fbApp = admin.initializeApp({ credential: admin.credential.cert(JSON.parse(FIREBASE_SERVICE_ACCOUNT)) });
-
-// Website tries both "(default)" and "default" databases; do the same here (gRPC 5 NOT_FOUND = wrong database id)
-const VERSION = "v4-realtime";
-let dbId = "?";
-async function pickDb() {
-  const ids = FIRESTORE_DATABASE_ID ? [FIRESTORE_DATABASE_ID] : ["(default)", "default"];
-  for (const id of ids) {
-    const d = getFirestore(fbApp, id);
-    try { await d.runTransaction(tx => tx.get(d.doc("meta/ping"))); console.log("Firestore database in use:", id); dbId = id; return d; }
-    catch (e) { console.error("Firestore", id, "failed:", e.code, e.message, e.details || ""); }
-  }
-  console.error("No Firestore database reachable. Create one in Firebase Console > Firestore Database.");
-  process.exit(1);
-}
-const db = await pickDb();
+if (!DATABASE_URL) { console.error("DATABASE_URL missing"); process.exit(1); }
+const VERSION = "v9-postgres";
+const db = await openDb(DATABASE_URL);
 
 const DAY = 86400000;
 const PLAN_DAYS = 30;
@@ -57,7 +41,7 @@ const PROMOS = new Map(
 const origins = SITE_ORIGINS.split(",").map(s => s.trim()).filter(Boolean);
 const app = express();
 app.set("trust proxy", 1);
-initAuth({ admin, origins });
+initAuth({ origins });
 app.use(compression());
 app.use(cors({
   origin: (o, cb) => cb(null, !o || origins.includes(o)),   // browser ke liye sirf apni site; curl/UptimeRobot (no Origin) ok
@@ -67,7 +51,7 @@ app.use(cors({
 }));
 
 /* ---------- health (UptimeRobot yahin ping karega) ---------- */
-app.get(["/", "/api/health"], (_req, res) => res.json({ status: "ok", v: VERSION, db: dbId, project: JSON.parse(FIREBASE_SERVICE_ACCOUNT).project_id, ts: Date.now() }));
+app.get(["/", "/api/health"], (_req, res) => res.json({ status: "ok", v: VERSION, db: "postgres", ts: Date.now() }));
 
 /* ---------- Razorpay webhook (raw body chahiye, isliye json parser se PEHLE) ---------- */
 app.post("/api/pay/webhook", express.raw({ type: "*/*", limit: "1mb" }), async (req, res) => {
@@ -110,7 +94,7 @@ const safeEq = (a, b) => {
 async function authed(req, res, next) {
   const m = /^Bearer (.+)$/.exec(req.headers.authorization || "");
   if (!m) return res.status(401).json({ error: "Login required" });
-  try { req.uid = (await admin.auth().verifyIdToken(m[1])).uid; next(); }
+  try { req.uid = (await verify(m[1])).uid; next(); }
   catch { res.status(401).json({ error: "Login expired, please sign in again" }); }
 }
 
@@ -216,7 +200,7 @@ app.post("/api/promo/redeem", authed, limit("promo", 6, 60000), async (req, res)
     });
     if (out.err) return res.status(out.err[0]).json({ error: out.err[1] });
     res.json({ ok: true, plan: out.rec.plan, until: out.rec.until });
-  } catch (e) { console.error("promo", e.code, e.message, "| details:", e.details || "-", "| db:", dbId, "|", (e.stack || "").split("\n").slice(0, 4).join(" / ")); res.status(500).json({ error: "Server error, try again" }); }
+  } catch (e) { console.error("promo", e.code, e.message, "| details:", e.details || "-", "|", (e.stack || "").split("\n").slice(0, 4).join(" / ")); res.status(500).json({ error: "Server error, try again" }); }
 });
 
 /* ---------- payment: order banao -> checkout -> verify ---------- */
@@ -253,11 +237,11 @@ app.post("/api/pay/verify", authed, limit("verify", 10, 60000), async (req, res)
   } catch (e) { console.error("verify", e.message); res.status(500).json({ error: "Could not verify, contact support with your payment id" }); }
 });
 
-mountAuth(app, { admin, limit });
+mountAuth(app, { limit });
 mountStorage(app, { db, authed, limit, origins });
-mountRealtime(app, { db, limit, verify: t => admin.auth().verifyIdToken(t) });
+mountRealtime(app, { db, limit, verify });
 
-const ownDb = await mountDb(app, { db, authed, limit, origins, verify: t => admin.auth().verifyIdToken(t) });
+const ownDb = await mountDb(app, { db, authed, limit, origins, verify });
 
 mountAuthErrors(app);
 
