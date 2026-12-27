@@ -197,9 +197,14 @@ export function makeRules(db) {
       : action === "read" ? cur?.to === uid
       : action === "delete" && (cur?.to === uid || cur?.from === uid),
     "posts/likes": ownMarker, "posts/reposts": ownMarker,
+    "notifs/items": ({ uid, up, action, next }) =>
+      action === "create" ? uid !== up && next.from === uid && str(next.name, 80) && str(next.post, 100, 1) && ["like", "comment", "reply"].includes(next.type)
+      : uid === up && (action === "read" || action === "delete"),
     "posts/comments": ({ uid, up, action, cur, next }) =>
       action === "read" ? true
-      : action === "create" ? next.uid === uid && str(next.text, 300, 1)
+      : action === "create" ? next.uid === uid && str(next.text, 300, 1) && !next.likes && Math.abs(Date.now() - next.ts) < 6e5
+      : action === "update" ? (only(changed(cur, next), ["likes"]) && only(changed(cur.likes, next.likes), [uid]))
+        || (cur.uid === uid && Date.now() - cur.ts < 9e5 && only(changed(cur, next), ["text", "edited"]) && str(next.text, 300, 1))
       : action === "delete" && (cur?.uid === uid || get(`posts/${up}`)?.uid === uid || isAdmin(uid)),
   };
   function candidates({ uid, up }) {
