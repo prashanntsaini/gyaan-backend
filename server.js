@@ -1,18 +1,17 @@
 // Gyaan Hub backend (Render free). Ek hi service: health + promo + Razorpay payment.
-// Firestore mai subs/{uid} wahi format mai likhta hai jo sub.js padhta hai:
+// Database mai subs/{uid} wahi format mai likhta hai jo sub.js padhta hai:
 //   { plan: "basic"|"plus"|"premium", until: <ms>, gift: true|false, grantedAt }
 import express from "express";
 import cors from "cors";
 import compression from "compression";
 import crypto from "node:crypto";
 import { openDb } from "./database.js";
-import { mountRealtime } from "./realtime.js";
 import { mountStorage } from "./storage.js";
-import { mountDb } from "./db.js";
+import { mountData } from "./data.js";
+import { mountAccount } from "./account.js";
 import { initAuth, mountAuth, mountAuthErrors, authCorsHeaders, verify } from "./auth-supertokens.js";
 
 const {
-  DATABASE_URL,
   SITE_ORIGINS = "",
   RAZORPAY_KEY_ID,
   RAZORPAY_KEY_SECRET,
@@ -21,9 +20,13 @@ const {
   PORT = 3000,
 } = process.env;
 
-if (!DATABASE_URL) { console.error("DATABASE_URL missing"); process.exit(1); }
-const VERSION = "v9-postgres";
-const db = await openDb(DATABASE_URL);
+const VERSION = "v10-ramdb";
+const db = await openDb();
+
+// admin = ADMIN_UIDS env (uid admin.html par dikhta hai). Website se koi admin nahi ban sakta.
+const ADMINS = (process.env.ADMIN_UIDS || "").split(",").map(s => s.trim()).filter(Boolean);
+for (const r of db.select({ path: "admins" })) if (!ADMINS.includes(r.id)) db.put(r.path, null);
+for (const uid of ADMINS) db.put(`admins/${uid}`, { role: "admin" });
 
 const DAY = 86400000;
 const PLAN_DAYS = 30;
@@ -51,7 +54,7 @@ app.use(cors({
 }));
 
 /* ---------- health (UptimeRobot yahin ping karega) ---------- */
-app.get(["/", "/api/health"], (_req, res) => res.json({ status: "ok", v: VERSION, db: "postgres", ts: Date.now() }));
+app.get(["/", "/api/health"], (_req, res) => res.json({ status: "ok", v: VERSION, db: "ram", storage: db.storage, ts: Date.now() }));
 
 /* ---------- Razorpay webhook (raw body chahiye, isliye json parser se PEHLE) ---------- */
 app.post("/api/pay/webhook", express.raw({ type: "*/*", limit: "1mb" }), async (req, res) => {
@@ -83,7 +86,7 @@ app.post("/api/pay/webhook", express.raw({ type: "*/*", limit: "1mb" }), async (
 });
 
 const smallJson = express.json({ limit: "10kb" });
-app.use((req, res, next) => (req.path === "/internal/delta" ? next() : smallJson(req, res, next)));   // delta ka apna bada limit db.js mai
+app.use((req, res, next) => (req.path === "/api/data" ? next() : smallJson(req, res, next)));   // data ka apna bada limit data.js mai
 
 /* ---------- helpers ---------- */
 const safeEq = (a, b) => {
@@ -239,10 +242,13 @@ app.post("/api/pay/verify", authed, limit("verify", 10, 60000), async (req, res)
 
 mountAuth(app, { limit });
 mountStorage(app, { db, authed, limit, origins });
-mountRealtime(app, { db, limit, verify });
-
-const ownDb = await mountDb(app, { db, authed, limit, origins, verify });
+mountAccount(app, { authed, limit });
+const data = mountData(app, { db, limit, origins, verify });
 
 mountAuthErrors(app);
 
-ownDb.attach(app.listen(PORT, () => console.log("Gyaan backend on " + PORT)));
+const server = app.listen(PORT, () => console.log("Gyaan backend on " + PORT));
+data.attach(server);
+
+// restart / deploy par aakhri backup
+process.once("SIGTERM", async () => { await db.close(); process.exit(0); });

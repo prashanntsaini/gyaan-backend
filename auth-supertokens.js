@@ -23,10 +23,15 @@ export function initAuth({ origins }) {
   const { SUPERTOKENS_CONNECTION_URI, SUPERTOKENS_API_KEY, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, API_URL, RENDER_EXTERNAL_URL, PORT = 3000 } = process.env;
   if (!SUPERTOKENS_CONNECTION_URI || !origins.length) throw new Error("SUPERTOKENS_CONNECTION_URI and SITE_ORIGINS are required");
   const recipes = [
-    EmailPassword.init({ override: { functions: o => ({ ...o, signUp: async input => {
+    EmailPassword.init({
+      // reset link website ke reset.html par khule
+      emailDelivery: { override: o => ({ ...o, sendEmail: input => o.sendEmail({ ...input,
+        passwordResetLink: `${origins[0]}/reset.html?${input.passwordResetLink.split("?")[1]}` }) }) },
+      override: { functions: o => ({ ...o, signUp: async input => {
       const r = await o.signUp(input);
       return r.status === "OK" ? attachUid(r) : r;
-    } }) } }),
+    } }) },
+    }),
     Session.init(),
   ];
   if (GOOGLE_CLIENT_ID && GOOGLE_CLIENT_SECRET) recipes.push(ThirdParty.init({
