@@ -3,10 +3,14 @@
 //   { plan: "basic"|"plus"|"premium", until: <ms>, gift: true|false, grantedAt }
 import express from "express";
 import cors from "cors";
+import compression from "compression";
 import crypto from "node:crypto";
 import admin from "firebase-admin";
 import { getFirestore } from "firebase-admin/firestore";
 import { mountRealtime } from "./realtime.js";
+import { mountStorage } from "./storage.js";
+import { mountDb } from "./db.js";
+import { initAuth, mountAuth, mountAuthErrors, authCorsHeaders } from "./auth-supertokens.js";
 
 const {
   FIREBASE_SERVICE_ACCOUNT,
@@ -53,10 +57,13 @@ const PROMOS = new Map(
 const origins = SITE_ORIGINS.split(",").map(s => s.trim()).filter(Boolean);
 const app = express();
 app.set("trust proxy", 1);
+initAuth({ admin, origins });
+app.use(compression());
 app.use(cors({
   origin: (o, cb) => cb(null, !o || origins.includes(o)),   // browser ke liye sirf apni site; curl/UptimeRobot (no Origin) ok
-  allowedHeaders: ["Content-Type", "Authorization"],
-  methods: ["GET", "POST", "OPTIONS"],
+  allowedHeaders: ["Content-Type", "Authorization", "If-None-Match", ...authCorsHeaders()],
+  exposedHeaders: ["st-access-token", "st-refresh-token", "front-token", "anti-csrf", "ETag"],
+  methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
 }));
 
 /* ---------- health (UptimeRobot yahin ping karega) ---------- */
@@ -91,7 +98,8 @@ app.post("/api/pay/webhook", express.raw({ type: "*/*", limit: "1mb" }), async (
   } catch (e) { console.error("webhook", e.message); res.sendStatus(500); } // 500 = Razorpay baad mai retry karega
 });
 
-app.use(express.json({ limit: "10kb" }));
+const smallJson = express.json({ limit: "10kb" });
+app.use((req, res, next) => (req.path === "/internal/delta" ? next() : smallJson(req, res, next)));   // delta ka apna bada limit db.js mai
 
 /* ---------- helpers ---------- */
 const safeEq = (a, b) => {
@@ -245,6 +253,12 @@ app.post("/api/pay/verify", authed, limit("verify", 10, 60000), async (req, res)
   } catch (e) { console.error("verify", e.message); res.status(500).json({ error: "Could not verify, contact support with your payment id" }); }
 });
 
+mountAuth(app, { admin, limit });
+mountStorage(app, { db, authed, limit, origins });
 mountRealtime(app, { db, limit, verify: t => admin.auth().verifyIdToken(t) });
 
-app.listen(PORT, () => console.log("Gyaan backend on " + PORT));
+const ownDb = await mountDb(app, { db, authed, limit, origins, verify: t => admin.auth().verifyIdToken(t) });
+
+mountAuthErrors(app);
+
+ownDb.attach(app.listen(PORT, () => console.log("Gyaan backend on " + PORT)));
